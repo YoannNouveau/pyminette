@@ -1,0 +1,176 @@
+#!/usr/bin/env bash
+
+HOOK_MARKER="# pyminette-managed-hook"
+
+# Resolve the real location of this script, following symlinks
+# (readlink -f isn't portable to older macOS).
+resolve_root()
+{
+    local src="${BASH_SOURCE[0]}" dir
+    while [ -L "$src" ]; do
+        dir=$(cd -P "$(dirname "$src")" && pwd)
+        src=$(readlink "$src")
+        [[ "$src" != /* ]] && src="$dir/$src"
+    done
+    cd -P "$(dirname "$src")/.." && pwd
+}
+
+root=$(resolve_root)
+config_file="$root/config/pyminette.cfg"
+config_ruff="$root/config/pyminette_ruff.toml"
+
+python_bin="${VIRTUAL_ENV:+$VIRTUAL_ENV/bin/python}"
+python_bin="${python_bin:-$(command -v python3)}"
+
+# Colors: only when stdout is a terminal and NO_COLOR isn't set.
+# The tools write to a log file, so we must force their color output.
+if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
+    color=always
+    export MYPY_FORCE_COLOR=1
+    GREEN=$'\033[32m'; RED=$'\033[31m'; BOLD=$'\033[1m'; RESET=$'\033[0m'
+else
+    color=never
+    GREEN=""; RED=""; BOLD=""; RESET=""
+fi
+
+usage()
+{
+    cat << EOF
+Usage: pyminette [OPTIONS] [TARGET...]
+
+Run Python 42-style checks on TARGET (default: current directory).
+
+Options:
+    -pc,  --pre-commit          Install the pre-commit hook in this Git repo.
+    -upc, --uninstall-pre-commit  Remove the pre-commit hook from this Git repo.
+    -h,   --help                Show this help message.
+
+Examples:
+    pyminette
+    pyminette src/
+    pyminette file_a.py ex*/*.py
+    pyminette -pc
+EOF
+}
+
+hook_path()
+{
+    # --git-path honours core.hooksPath and worktrees
+    git rev-parse --git-path hooks/pre-commit 2>/dev/null
+}
+
+install_pre_commit()
+{
+    local hook_file exe
+    hook_file=$(hook_path)
+
+    if [ -z "$hook_file" ]; then
+        echo "pyminette: error: not inside a Git repository" >&2
+        return 1
+    fi
+
+    if [ -e "$hook_file" ] && ! grep -q "$HOOK_MARKER" "$hook_file"; then
+        echo "pyminette: error: $hook_file already exists and wasn't created by pyminette" >&2
+        return 1
+    fi
+
+    exe=$(command -v pyminette || echo "$root/bin/pyminette")
+    mkdir -p "$(dirname "$hook_file")"
+
+    cat > "$hook_file" << EOF
+#!/usr/bin/env bash
+$HOOK_MARKER
+exe="$exe"
+[ -x "\$exe" ] || exe=\$(command -v pyminette) || exit 0
+exec "\$exe"
+EOF
+    chmod +x "$hook_file"
+    printf '%s✓%s Installed pre-commit hook at %s%s%s\n' \
+        "$GREEN" "$RESET" "$BOLD" "$hook_file" "$RESET"
+}
+
+uninstall_pre_commit()
+{
+    local hook_file
+    hook_file=$(hook_path)
+
+    if [ -z "$hook_file" ]; then
+        echo "pyminette: error: not inside a Git repository" >&2
+        return 1
+    fi
+
+    if [ ! -e "$hook_file" ]; then
+        echo "pyminette: no pre-commit hook installed"
+        return 0
+    fi
+
+    if ! grep -q "$HOOK_MARKER" "$hook_file"; then
+        echo "pyminette: error: $hook_file wasn't created by pyminette, not removing it" >&2
+        return 1
+    fi
+
+    rm -f "$hook_file"
+    printf '%s✓%s Removed pre-commit hook at %s%s%s\n' \
+        "$GREEN" "$RESET" "$BOLD" "$hook_file" "$RESET"
+}
+
+targets=()
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        -pc|--pre-commit)
+            install_pre_commit; exit $? ;;
+        -upc|--uninstall-pre-commit)
+            uninstall_pre_commit; exit $? ;;
+        -h|--help)
+            usage; exit 0 ;;
+        --)
+            shift
+            targets+=("$@")
+            break ;;
+        -*)
+            echo "pyminette: unknown option: $1" >&2
+            echo "Try 'pyminette --help' for more information." >&2
+            exit 2 ;;
+        *)
+            targets+=("$1") ;;
+    esac
+    shift
+done
+
+[ "${#targets[@]}" -eq 0 ] && targets=(".")
+
+tmpdir=$(mktemp -d) || exit 1
+trap 'rm -rf "$tmpdir"' EXIT
+
+run_check()
+{
+    local name="$1" log="$2"
+    shift 2
+
+    "$@" >"$log" 2>&1
+    local status=$?
+
+    if [ "$status" -eq 0 ]; then
+        printf '%s✓%s %s%s%s OK\n' "$GREEN" "$RESET" "$BOLD" "$name" "$RESET"
+    else
+        printf '%s✗%s %s%s%s failed\n' "$RED" "$RESET" "$BOLD" "$name" "$RESET"
+        cat "$log"
+    fi
+    return "$status"
+}
+
+status=0
+
+run_check "Flake8" "$tmpdir/flake8.log" \
+    flake8 --color "$color" --config "$config_file" "${targets[@]}" \
+    || status=1
+
+run_check "Mypy" "$tmpdir/mypy.log" \
+    mypy --config-file "$config_file" --python-executable "$python_bin" "${targets[@]}" \
+    || status=1
+
+run_check "Ruff" "$tmpdir/ruff.log" \
+    ruff check --color "$color" --config "$config_ruff" "${targets[@]}" \
+    || status=1
+
+exit "$status"
