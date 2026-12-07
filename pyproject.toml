@@ -1,0 +1,33 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "pyminette"
+version = "0.1.0"
+description = "Run Flake8, Mypy and Ruff with a 42-style configuration."
+readme = "README.md"
+requires-python = ">=3.9"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Yoann NOUVEAU" }]
+keywords = ["42", "flake8", "mypy", "ruff", "lint", "pre-commit"]
+classifiers = [
+    "Environment :: Console",
+    "Programming Language :: Python :: 3",
+    "Topic :: Software Development :: Quality Assurance",
+]
+dependencies = [
+    "flake8>=5.0",
+    "mypy>=1.0",
+    "ruff>=0.4",
+]
+
+[project.scripts]
+pyminette = "pyminette.cli:main"
+
+[project.urls]
+Repository = "https://github.com/<you>/pyminette"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/pyminette"]
