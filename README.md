@@ -39,7 +39,7 @@ This installs flake8, mypy and ruff alongside it in an isolated environment.
 ```sh
 git clone https://github.com/<you>/pyminette.git
 cd pyminette
-./install.sh
+pipx install .
 ```
 
 This symlinks `pyminette` into `~/.local/bin` (override with `PREFIX`).

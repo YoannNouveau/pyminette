@@ -42,7 +42,9 @@ def project_python() -> str:
 # Checks
 # --------------------------------------------------------------------------
 
-def build_checks(targets: list[str], color: bool) -> list[tuple[str, list[str]]]:
+def build_checks(
+     targets: list[str], color: bool
+) -> list[tuple[str, list[str]]]:
     mode = "always" if color else "never"
     py = sys.executable  # run tools from our own environment (pipx-safe)
     return [
@@ -64,7 +66,9 @@ def build_checks(targets: list[str], color: bool) -> list[tuple[str, list[str]]]
     ]
 
 
-def run_check(name: str, cmd: list[str], env: dict[str, str], style: Style) -> bool:
+def run_check(
+    name: str, cmd: list[str], env: dict[str, str], style: Style
+) -> bool:
     proc = subprocess.run(
         cmd,
         stdout=subprocess.PIPE,
@@ -73,7 +77,10 @@ def run_check(name: str, cmd: list[str], env: dict[str, str], style: Style) -> b
         env=env,
     )
     if proc.returncode == 0:
-        print(f"{style.green}✓{style.reset} {style.bold}{name}{style.reset} OK")
+        print(
+            f"{style.green}✓{style.reset} {style.bold}{name}{style.reset}"
+            " OK"
+        )
         return True
     print(f"{style.red}✗{style.reset} {style.bold}{name}{style.reset} failed")
     print(proc.stdout, end="")
@@ -128,7 +135,8 @@ def install_pre_commit() -> int:
         "#!/usr/bin/env bash\n"
         f"{HOOK_MARKER}\n"
         f'exe="{exe}"\n'
-        # fall back to PATH if the recorded path went stale (venv rebuilt, etc.)
+        # fall back to PATH if the recorded path went stale
+        # (venv rebuilt, etc.)
         '[ -x "${exe%% *}" ] || exe=$(command -v pyminette) || exit 0\n'
         "exec $exe\n"
     )
@@ -165,9 +173,13 @@ def uninstall_pre_commit() -> int:
 # --------------------------------------------------------------------------
 
 def build_parser() -> argparse.ArgumentParser:
+    description = (
+        "Run Python 42-style checks on TARGET"
+        "(default: current directory)."
+    )
     parser = argparse.ArgumentParser(
         prog="pyminette",
-        description="Run Python 42-style checks on TARGET (default: current directory).",
+        description=description,
         epilog=(
             "examples:\n"
             "  pyminette\n"
