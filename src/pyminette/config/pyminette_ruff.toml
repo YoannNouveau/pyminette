@@ -13,4 +13,4 @@ select = ["SLF"]
 
 [lint.flake8-self]
 # Pre-configured exceptions for Django (_meta) and Pydantic (_private_attributes, etc.)
-ignore-names = ["_meta", "_private_attributes", "__pycache__"]
+ignore-names = ["_meta", "_private_attributes"]

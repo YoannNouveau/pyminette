@@ -43,7 +43,7 @@ def project_python() -> str:
 # --------------------------------------------------------------------------
 
 def build_checks(
-     targets: list[str], color: bool
+    targets: list[str], color: bool
 ) -> list[tuple[str, list[str]]]:
     mode = "always" if color else "never"
     py = sys.executable  # run tools from our own environment (pipx-safe)
@@ -62,6 +62,11 @@ def build_checks(
             "Ruff",
             [py, "-m", "ruff", "check", "--color", mode,
              "--config", str(CONFIG_RUFF), *targets],
+        ),
+        (
+            "Ruff - Docstrings",
+            [py, "-m", "ruff", "check", "--color", mode, "--isolated",
+             "--select", "D101,D102,D103", *targets],
         ),
     ]
 
@@ -87,7 +92,7 @@ def run_check(
     return False
 
 
-def run_checks(targets: list[str]) -> int:
+def run_checks(targets: list[str], docstring: bool) -> int:
     color = color_enabled()
     style = Style(color)
 
@@ -96,7 +101,9 @@ def run_checks(targets: list[str]) -> int:
         env["MYPY_FORCE_COLOR"] = "1"  # mypy only reads this env var
 
     ok = True
-    for name, cmd in build_checks(targets, color):
+    checks = build_checks(targets, color)
+    checks = checks[-1:] if docstring else checks[:-1]
+    for name, cmd in checks:
         ok = run_check(name, cmd, env, style) and ok
     return 0 if ok else 1
 
@@ -174,7 +181,7 @@ def uninstall_pre_commit() -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     description = (
-        "Run Python 42-style checks on TARGET"
+        "Run Python 42-style checks on TARGET "
         "(default: current directory)."
     )
     parser = argparse.ArgumentParser(
@@ -185,19 +192,36 @@ def build_parser() -> argparse.ArgumentParser:
             "  pyminette\n"
             "  pyminette src/\n"
             "  pyminette file_a.py ex*/*.py\n"
-            "  pyminette -pc"
+            "  pyminette -pc\n"
+            "  pyminette --pre-commit\n"
+            "  pyminette -upc\n"
+            "  pyminette --uninstall-pre-commit\n"
+            "  pyminette -d .\n"
+            "  pyminette --docstring .\n"
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     group = parser.add_mutually_exclusive_group()
-    group.add_argument("-pc", "--pre-commit", action="store_true",
-                       help="install the pre-commit hook in this Git repo")
-    group.add_argument("-upc", "--uninstall-pre-commit", action="store_true",
-                       help="remove the pre-commit hook from this Git repo")
-    parser.add_argument("--version", action="version",
-                        version=f"%(prog)s {version('pyminette')}")
-    parser.add_argument("targets", nargs="*", metavar="TARGET",
-                        help="files or directories to check")
+    group.add_argument(
+        "-pc", "--pre-commit", action="store_true",
+        help="install the pre-commit hook in this Git repo"
+    )
+    group.add_argument(
+        "-upc", "--uninstall-pre-commit", action="store_true",
+        help="remove the pre-commit hook from this Git repo"
+    )
+    parser.add_argument(
+        "-d", "--docstring", action="store_true",
+        help="only check for dosctrings in class and functions"
+    )
+    parser.add_argument(
+        "-V", "--version", action="version",
+        version=f"%(prog)s {version('pyminette')}"
+    )
+    parser.add_argument(
+        "targets", nargs="*", metavar="TARGET",
+        help="files or directories to check"
+    )
     return parser
 
 
@@ -209,4 +233,4 @@ def main(argv: list[str] | None = None) -> int:
     if args.uninstall_pre_commit:
         return uninstall_pre_commit()
 
-    return run_checks(args.targets or ["."])
+    return run_checks(args.targets or ["."], args.docstring)
