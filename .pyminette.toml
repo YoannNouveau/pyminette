@@ -1,0 +1,11 @@
+# Custom pyminette rules: extra command-line arguments for each tool.
+# Uncomment the lines you want.
+
+[flake8]
+# args = ["--max-complexity=10"]
+
+[mypy]
+# args = ["--disallow-any-explicit"]
+
+[ruff]
+# args = ["--extend-select=B"]

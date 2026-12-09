@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "pyminette"
-version = "0.1.1"
+version = "0.1.2"
 description = "Run Flake8, Mypy and Ruff with a 42-style configuration."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -21,7 +21,14 @@ dependencies = [
     "flake8>=5.0",
     "mypy>=1.0",
     "ruff>=0.4",
+    "tomli; python_version < '3.11'",
 ]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+
+[tool.pytest.ini_options]
+markers = ["integration: runs the real flake8/mypy/ruff"]
 
 [project.scripts]
 pyminette = "pyminette.cli:main"

@@ -1,38 +1,104 @@
-```
-$$$$$$$\                          $$\                      $$\     $$\               
-$$  __$$\                         \__|                     $$ |    $$ |              
-$$ |  $$ |$$\   $$\ $$$$$$\$$$$\  $$\ $$$$$$$\   $$$$$$\ $$$$$$\ $$$$$$\    $$$$$$\  
-$$$$$$$  |$$ |  $$ |$$  _$$  _$$\ $$ |$$  __$$\ $$  __$$\\_$$  _|\_$$  _|  $$  __$$\ 
-$$  ____/ $$ |  $$ |$$ / $$ / $$ |$$ |$$ |  $$ |$$$$$$$$ | $$ |    $$ |    $$$$$$$$ |
-$$ |      $$ |  $$ |$$ | $$ | $$ |$$ |$$ |  $$ |$$   ____| $$ |$$\ $$ |$$\ $$   ____|
-$$ |      \$$$$$$$ |$$ | $$ | $$ |$$ |$$ |  $$ |\$$$$$$$\  \$$$$  |\$$$$  |\$$$$$$$\ 
-\__|       \____$$ |\__| \__| \__|\__|\__|  \__| \_______|  \____/  \____/  \_______|
-          $$\   $$ |                                                                 
-          \$$$$$$  |                                                                 
-           \______/
-
-
-An utilitary by <ynouveau@42bangkok.com>
-```
-
 # pyminette
 
-A single command that runs Flake8, Mypy and Ruff with a 42-style configuration.
+<div align="center">
+
+[![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue)](https://www.python.org/)
+[![Flake8](https://img.shields.io/badge/linting-Flake8-blue)](https://flake8.pycqa.org/)
+[![Mypy](https://img.shields.io/badge/typing-Mypy-blue)](https://mypy.readthedocs.io/)
+[![Ruff](https://img.shields.io/badge/linting-Ruff-blue)](https://docs.astral.sh/ruff/)
+  <br/>
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+![Demonic Tech](https://img.shields.io/badge/Demonic%20Sect-Forbidden%20Tech-crimson)
+![42 BKK](https://img.shields.io/badge/42-BKK-36BBBC)
+
+
+  <p>
+    <strong>
+      Because I know you've been secretly missing Norminette.
+    </strong>
+  </p>
+  <p>
+    Pyminette: One command. Three tools. 42-style Python checks.
+  </p>
+</div>
+
+---
+
+`pyminette` is a lightweight command-line tool that combines Flake8, Mypy and Ruff with a configuration designed around the Python coding standards of the 42 curriculum.
+
+It provides a consistent way to check code style, type annotations and class member access without having to configure and invoke each tool individually.
+
+## Features
+
+- **Flake8:** Enforces code style and formatting conventions.
+- **Mypy:** Checks type annotations and Python 3.10 compatibility.
+- **Ruff:** Detects access to private class members.
+- **Docstrings:** Optional checks for public classes, methods and functions.
+- **Pretty output:** Switch between concise and detailed diagnostic output.
+- **Custom rules:** Extend the default configuration with additional arguments for each tool.
+- **Global configuration:** Define personal rules that apply across projects.
+- **Local configuration:** Override or extend rules for individual projects.
+- **Virtual environments:** Automatically detects the active virtual environment for Mypy's dependency resolution.
+- **Pre-commit:** Automatically runs checks before Git commits.
+
+## Table of Contents
+
+- [Requirements](#requirements)
+- [Installation](#installation)
+  - [With pipx (recommended)](#with-pipx-recommended)
+  - [From source](#from-source)
+- [Usage](#usage)
+  - [Pretty output](#pretty-output)
+  - [Docstring checks](#docstring-checks)
+  - [Custom configuration](#custom-configuration)
+  - [Pre-commit hook](#pre-commit-hook)
+- [Configuration](#configuration)
+  - [Global configuration](#global-configuration)
+  - [Local configuration](#local-configuration)
+  - [Mypy virtual environment](#mypy-virtual-environment)
+- [Rules](#rules)
+  - [Flake8](#flake8)
+  - [Mypy](#mypy)
+  - [Ruff](#ruff)
+- [Uninstall](#uninstall)
+- [Contributing](#contributing)
+- [License](#license)
 
 ## Requirements
 
-- Python 3.9+
-- Git (only for the pre-commit hook)
+- Python 3.10+
+- Git (only required for the pre-commit hook)
 
 ## Installation
 
 ### With pipx (recommended)
 
+From a 42 Cluster, install `pipx` first.
+
+Via user-level installation with pip:
+
+```sh
+python3 -m pip install --user pipx
+python3 -m pipx ensurepath
+```
+
+On Debian/Ubuntu systems where you have permission to install system packages:
+
+```sh
+sudo apt update
+sudo apt install pipx
+pipx ensurepath
+```
+
+If your distribution reports an `externally-managed-environment` error, use its package manager or an available cluster-provided installation of pipx instead.
+
+Once pipx is installed:
+
 ```sh
 pipx install pyminette
 ```
 
-This installs flake8, mypy and ruff alongside it in an isolated environment.
+This installs pyminette and its dependencies in an isolated environment.
 
 ### From source
 
@@ -42,124 +108,339 @@ cd pyminette
 pipx install .
 ```
 
-This symlinks `pyminette` into `~/.local/bin` (override with `PREFIX`).
-Make sure `~/.local/bin` is in your `PATH`, and that `flake8` (>= 5.0),
-`mypy` and `ruff` are installed.
+This installs pyminette from the local source directory.
+
+Make sure `~/.local/bin` is included in your `PATH`.
 
 ## Usage
 
+Run pyminette without arguments to check the current directory:
+
 ```sh
-pyminette                      # check the current directory
-pyminette src/                 # check a directory
-pyminette file_a.py ex*/*.py   # check specific files
+pyminette
 ```
 
-Exits non-zero if any check fails. Colors are enabled when output is a
-terminal and disabled when piped or when `NO_COLOR` is set.
-
-
-### Checking for docstrings
+You can also specify directories, files or shell-expanded patterns:
 
 ```sh
-# check only the docstrings for funcs and classes
-pyminette -d 
+pyminette                      # Check the current directory
+pyminette src/                 # Check a directory
+pyminette file_a.py ex*/*.py   # Check specific files
+```
+
+The command exits with a non-zero status if any check fails.
+
+Colors are automatically enabled when output is sent to a terminal and disabled when output is piped or when the `NO_COLOR` environment variable is set.
+
+### Pretty output
+
+By default, pyminette uses concise diagnostic output.
+
+Use `-p` or `--pretty` to enable more detailed output:
+
+```sh
+pyminette -p
+pyminette --pretty src/
+```
+
+Pretty mode enables:
+
+- **Flake8:** Displays the relevant source code with `--show-source`.
+- **Mypy:** Uses `--pretty` for formatted diagnostics.
+- **Ruff:** Uses its default diagnostic formatting.
+
+Without this option, the tools use their concise output modes.
+
+### Docstring checks
+
+Docstring checks are optional and can be enabled with `-d` or `--docstring`.
+
+```sh
+pyminette -d
 pyminette -d .
 pyminette --docstring src/
 ```
 
-### Pre-commit hook
+This checks that public classes, methods and functions have docstrings.
+
+The checks use Ruff's `D101`, `D102` and `D103` rules.
+
+### Custom configuration
+
+pyminette supports additional rules for each tool through custom configuration files.
+
+There are two configuration scopes:
+
+- **Global:** Personal rules applied across projects.
+- **Local:** Project-specific rules stored in the project's root directory.
+
+Use the following options to edit them:
 
 ```sh
-# Set up pre-commit hooks
-pyminette -pc     # install the hook in the current Git repo
-pyminette --pre-commit
+pyminette -e       # Edit global configuration
+pyminette -el      # Edit local configuration
+```
 
-# Unset pre-commit hooks
-pyminette -upc    # remove it
+Both commands open the configuration using the editor specified by `$EDITOR`, falling back to `nano` or `vi`.
+
+When a configuration file is empty or does not exist, pyminette populates it with a template:
+
+```toml
+# Custom pyminette rules: extra command-line arguments for each tool.
+# Uncomment the lines you want.
+
+[flake8]
+# args = ["--max-complexity=10"]
+
+[mypy]
+# args = ["--disallow-any-explicit"]
+
+[ruff]
+# args = ["--extend-select=B"]
+```
+
+Each section accepts additional command-line arguments for its respective tool.
+
+For example, to enable additional Ruff rules:
+
+```toml
+[ruff]
+args = ["--extend-select=B"]
+```
+
+Custom arguments extend the default pyminette configuration rather than requiring users to maintain separate configurations for each tool.
+
+### Pre-commit hook
+
+pyminette can install a Git pre-commit hook to automatically run its checks before each commit.
+
+Install the hook:
+
+```sh
+pyminette -pc
+# or
+pyminette --pre-commit
+```
+
+Remove the hook:
+
+```sh
+pyminette -upc
+# or
 pyminette --uninstall-pre-commit
 ```
 
-The hook blocks commits that fail the checks. `-pc` refuses to overwrite
-a pre-commit hook it didn't create, and `-upc` only removes its own.
+The hook blocks commits when checks fail.
+
+Safety measures:
+
+- `-pc` refuses to overwrite an existing pre-commit hook that wasn't created by pyminette.
+- `-upc` only removes the hook if it was created by pyminette.
 
 ## Configuration
 
-Config lives with the package:
+pyminette ships with its default configuration files alongside the package.
 
-| File | Used by |
-|------|---------|
-| `config/pyminette.cfg` | Flake8 and Mypy |
-| `config/pyminette_ruff.toml` | Ruff |
+| File | Purpose |
+|---|---|
+| `config/pyminette.cfg` | Flake8 and Mypy configuration |
+| `config/pyminette_ruff.toml` | Ruff configuration |
 
-Edit `config/pyminette_ruff.toml` to change the enabled Ruff rules,
-e.g. add `"D"` to `select` to enable docstring checks.
+These files define the baseline rules used by pyminette.
 
-## Uninstall
+Custom configuration files allow users to extend this baseline without modifying the package itself.
 
-```sh
-pipx uninstall pyminette      # if installed with pipx
-./uninstall.sh                # if installed from source
+### Global configuration
+
+The global configuration is stored in:
+
+```text
+$XDG_CONFIG_HOME/pyminette/custom_config.toml
 ```
 
-Hooks are per-repo: run `pyminette -upc` in each repo first.
+If `XDG_CONFIG_HOME` is not defined, pyminette uses:
 
+```text
+~/.config/pyminette/custom_config.toml
+```
+
+Global rules apply across projects.
+
+Edit this configuration with:
+
+```sh
+pyminette -e
+```
+
+### Local configuration
+
+Local configuration is stored at the project's root:
+
+```text
+.pyminette.toml
+```
+
+It allows project-specific rules without changing your global configuration.
+
+Edit it with:
+
+```sh
+pyminette -el
+```
+
+Local and global configurations provide additional command-line arguments for Flake8, Mypy and Ruff.
+
+### Mypy virtual environment
+
+When running Mypy, pyminette automatically detects the active virtual environment through the `VIRTUAL_ENV` environment variable.
+
+If an active virtual environment is found, its Python executable is passed to Mypy through `--python-executable`.
+
+This allows Mypy to discover installed packages and their type information from the project's environment, rather than relying on the isolated environment in which pyminette itself is installed.
+
+If no active virtual environment is detected, pyminette falls back to `python3` from `PATH`, or the interpreter running pyminette if `python3` is unavailable.
 
 ## Rules
 
+The default configuration is designed around the Python requirements and coding conventions of the 42 curriculum.
+
+The following sections explain the selected rules and the reasoning behind them.
 
 ### Flake8
 
-The 42 curriculum states that "Your code must respect the flake8 linter
-standards", below are the basic flake8 standards set.
+The 42 curriculum requires code to respect Flake8 linting standards.
 
-The only rule that is partially optional is `max-complexity = 10`. McCabe
-complexity checking via Flake8's `max-complexity` option with a cutoff of 10 is
-a common quality practice and Flake8's own doc uses it in its examples. Keeping
-cyclomatic `complexity <= 10` encourages simpler functions.
+The following configuration establishes the baseline:
 
-1. `max-line-length = 79`: Set max line length to 79 characters.
-2. `indent-size = 4`: Set indents to 4 spaces. 
-3. `max-complexity = 10`: Not necessary, but highly recommended as a default complexit level
+| Option | Value | Purpose |
+|---|---:|---|
+| `max-line-length` | `79` | Limits lines to 79 characters. |
+| `indent-size` | `4` | Enforces four-space indentation. |
+| `max-complexity` | `10` | Limits cyclomatic complexity. |
 
-Excludes:
-- `.*/`: All directory starting with a dot. `.venv`, `.git`, etc.
-- `.*`: All files starting with a dot.
-- `__pycache__`: All `__pycache__` files.
+`max-line-length` and `indent-size` establish the basic formatting conventions.
 
+`max-complexity = 10` is not a strict 42 requirement, but is recommended as a reasonable default.
+
+It uses McCabe's cyclomatic complexity metric to identify functions with excessive branching. Keeping complexity at or below 10 encourages simpler, more maintainable functions.
+
+**Excluded paths**
+
+The configuration excludes common directories and files that should not be linted:
+
+- Hidden directories (`.venv`, `.git`, etc.).
+- Hidden files.
+- `__pycache__` directories.
+
+References:
+
+- [Flake8 configuration](https://flake8.pycqa.org/en/latest/user/configuration.html)
+- [Flake8 command-line options](https://flake8.pycqa.org/en/latest/user/options.html)
+- [McCabe complexity](https://flake8.pycqa.org/en/latest/user/options.html#cmdoption-flake8-max-complexity)
 
 ### Mypy
 
-With mypy, we enforce that: "Your code must be written in Python 3.10+", and
-that everything is typed correctly. The strict mode enforces explicit declarations. It adds about 7 more options like: `disallow_any_generics`, `disallow_untyped_calls`,
-`disallow_untyped_decorators`, `disallow_subclassing_any`, `strict_equality`, `warn_redundant_casts`, `no_implicit_reexport` and `extra_checks`.
+Mypy enforces type annotations and checks code against Python 3.10 compatibility.
 
-1. `python_version = 3.10`: All scripts must comply to python 3.10+.
-2. `strict = true`: Mypy must be ran in strict mode.
-3. `color_output = true`: For the blings.
-4. `check_untyped_defs = true`: Tells Mypy to type-check the bodies of functions even if they lack annotations. Since 42 requires type hints, we still want Mypy to analyze code in all functions.
-5. `disallow_untyped_defs = true`: Forbids any functiion or method signature
-   missing type hints. This enforces 42's rule that all functions/methods must include type hints.
-6. `disallow_incomplete_defs = true`: Even if some args are annotated, Mypy will error if others are not. Completes the previous rule.
-7. `no_implicit_optional = true`: Forces explicit use of `Optional[...]`
-8. `warn_return_any = true`: Warns if a function annotated with a non-`Any`. Helps catch unintended lack of type information. Part of the strict typing.
-9. `warn_unused_ignores = true`: Warns about unused `# type: ignore` comments.
-   This ensures that type ingores are meaningful. This is a quality check.
+The configuration enables strict mode:
 
-Excludes:
-- `site-packages`: Default folder where python stores third-party libraries. (via pip for example)
-- `node_modules`: Default folder where npm stores libraries.
-- `__pycache__`: Bytecode caching for python
-- `\..*`: dot files and dot folders.
+```ini
+python_version = 3.10
+strict = true
+```
+
+`python_version = 3.10` tells Mypy to check code as compatible with Python 3.10. It does not determine which Python executable runs Mypy.
+
+`strict = true` enables a collection of additional checks designed to catch common typing mistakes and encourage explicit type annotations.
+
+The configuration also explicitly sets several important options:
+
+| Option | Purpose |
+|---|---|
+| `check_untyped_defs` | Type-checks function bodies even when their signatures lack annotations. |
+| `disallow_untyped_defs` | Requires complete type annotations on functions and methods. |
+| `disallow_incomplete_defs` | Rejects partially annotated function signatures. |
+| `no_implicit_optional` | Requires optional types to be explicitly declared. |
+| `warn_return_any` | Warns when a function with a non-`Any` return annotation returns an `Any` value. |
+| `warn_unused_ignores` | Detects unnecessary `# type: ignore` comments. |
+
+Some of these options are already enabled by strict mode. They are listed explicitly to document the intended policy.
+
+**Excluded paths**
+
+The configuration excludes directories that should not be checked as project source:
+
+- `site-packages`: Installed third-party Python packages.
+- `node_modules`: Node.js dependencies.
+- `__pycache__`: Python bytecode cache.
+- Hidden files and directories.
+
+References:
+
+- [Mypy strict mode](https://mypy.readthedocs.io/en/stable/command_line.html#cmdoption-mypy-strict)
+- [Mypy configuration file](https://mypy.readthedocs.io/en/stable/config_file.html)
+- [Mypy command-line options](https://mypy.readthedocs.io/en/stable/command_line.html)
 
 ### Ruff
 
-Ruff is used to check if protected members of a class are accessed outside of
-that class (mandatory), and it optionally checks with the `-d` or `--docstring`
-flag for docstrings in public classes, public methods and functions.
+Ruff is used for two purposes:
 
-1. `SLF`: (mandatory) Checks for the usage of a class' protected members from outside of the class.
-2. `D101,D102,D103`: (optional) Checks for docstring in public classes (`D101`), in public methods (`D102`), and in functions (`D103`).
+1. Detecting access to private class members.
+2. Optionally checking docstrings.
+
+**SLF001 — Private member access**
+
+`SLF001` detects access to private members of a class from outside that class.
+
+In Python, members prefixed with a single underscore are conventionally considered private and intended for internal use.
+
+Accessing these members from outside their class can create unintended dependencies on implementation details that may change without notice.
+
+This check helps encourage encapsulation and the use of public interfaces.
+
+This rule is mandatory in the default configuration.
+
+**Docstring checks (optional)**
+
+The following rules are enabled when running pyminette with `-d` or `--docstring`:
+
+| Rule | Description |
+|---|---|
+| `D101` | Missing docstring in a public class. |
+| `D102` | Missing docstring in a public method. |
+| `D103` | Missing docstring in a public function. |
+
+These checks are optional because docstring requirements may vary between projects.
+
+References:
+
+- [Ruff — SLF001: Private member accessed](https://docs.astral.sh/ruff/rules/private-member-access/)
+- [Ruff — D101: Missing docstring in public class](https://docs.astral.sh/ruff/rules/undocumented-public-class/)
+- [Ruff — D102: Missing docstring in public method](https://docs.astral.sh/ruff/rules/undocumented-public-method/)
+- [Ruff — D103: Missing docstring in public function](https://docs.astral.sh/ruff/rules/undocumented-public-function/)
+
+## Uninstall
+
+If installed through pipx:
+
+```sh
+pipx uninstall pyminette
+```
+
+If installed from source:
+
+```sh
+./uninstall.sh
+```
+
+Pre-commit hooks are installed separately in each Git repository. Remove them with `pyminette -upc` before uninstalling pyminette.
+
+## Contributing
+
+Contributions, bug reports and suggestions are welcome!
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for development setup and contribution guidelines.
 
 ## License
 
-MIT (see `LICENSE`)
+This project is licensed under the MIT License. See [LICENSE](LICENSE) for details.
