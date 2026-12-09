@@ -25,7 +25,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest"]
+dev = ["pytest", "tomli"]
 
 [tool.pytest.ini_options]
 markers = ["integration: runs the real flake8/mypy/ruff"]
