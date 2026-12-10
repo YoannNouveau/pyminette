@@ -1,0 +1,41 @@
+# pyminette's bundled rules for every tool.
+#
+# This file is named pyproject.toml on purpose: ruff only reads [tool.ruff]
+# from a file with that name, and mypy reads [tool.mypy] from it too.
+# flake8 can't read TOML, so pyminette turns [tool.flake8] into
+# command-line options (lists are joined with commas).
+
+[tool.flake8]
+max-line-length = 79
+indent-size = 4
+max-complexity = 10
+exclude = [".*/", ".*", "__pycache__/"]
+
+[tool.mypy]
+python_version = "3.10"
+strict = true
+color_output = true
+check_untyped_defs = true
+disallow_untyped_defs = true
+disallow_incomplete_defs = true
+no_implicit_optional = true
+warn_return_any = true
+warn_unused_ignores = true
+exclude = '/(site-packages|node_modules|__pycache__|\..*)/$'
+
+[tool.ruff]
+output-format = "grouped"
+extend-exclude = [".*", "__pycache__"]
+
+[tool.ruff.lint]
+select = ["SLF"]
+
+[tool.ruff.lint.per-file-ignores]
+# Allow unit tests to inspect or mock protected attributes
+"tests/*" = ["SLF001"]
+"test_*.py" = ["SLF001"]
+
+[tool.ruff.lint.flake8-self]
+# Pre-configured exceptions for Django (_meta) and Pydantic
+# (_private_attributes, etc.)
+ignore-names = ["_meta", "_private_attributes"]

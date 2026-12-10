@@ -61,17 +61,49 @@ def write_global(content: str) -> Path:
     return path
 
 
+class FakeDiscover:
+    """Replaces cli.discover_files and records the ruff command it got."""
+
+    def __init__(self, files: list[Path] | None) -> None:
+        self.files = files
+        self.cmds: list[list[str]] = []
+
+    def __call__(
+        self, cmd: list[str], env: dict[str, str]
+    ) -> list[Path] | None:
+        self.cmds.append(cmd)
+        return self.files
+
+
+@pytest.fixture
+def discovered(monkeypatch: pytest.MonkeyPatch) -> FakeDiscover:
+    """Pretend ruff found one Python file, so the checks always run."""
+    recorder = FakeDiscover([Path("x.py")])
+    monkeypatch.setattr(cli, "discover_files", recorder)
+    return recorder
+
+
 class FakeRunCheck:
     """Replaces cli.run_check and records what would have been run."""
 
     def __init__(self, failing: tuple[str, ...] = ()) -> None:
         self.calls: list[tuple[str, list[str]]] = []
         self.failing = failing
+        self.files: list[Path] | None = None
+        self.verbose = False
 
     def __call__(
-        self, name: str, cmd: list[str], env: dict[str, str], style: Any
+        self,
+        name: str,
+        cmd: list[str],
+        env: dict[str, str],
+        style: Any,
+        files: list[Path] | None = None,
+        verbose: bool = False,
     ) -> bool:
         self.calls.append((name, cmd))
+        self.files = files
+        self.verbose = verbose
         return name not in self.failing
 
     def cmd(self, name: str) -> list[str]:
@@ -83,7 +115,9 @@ class FakeRunCheck:
 
 
 @pytest.fixture
-def fake(monkeypatch: pytest.MonkeyPatch) -> FakeRunCheck:
+def fake(
+    monkeypatch: pytest.MonkeyPatch, discovered: FakeDiscover
+) -> FakeRunCheck:
     recorder = FakeRunCheck()
     monkeypatch.setattr(cli, "run_check", recorder)
     return recorder
@@ -220,6 +254,28 @@ class TestConfigPaths:
             pytest.skip("tmp directory is inside a git repository")
         assert cli.project_root() == plain
 
+    def test_git_root_from_subdirectory(self, repo: Path) -> None:
+        sub = repo / "a"
+        sub.mkdir()
+        os.chdir(sub)
+        assert cli.git_root() == repo
+
+    def test_git_root_outside_a_repo(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        plain = tmp_path / "plain"
+        plain.mkdir()
+        monkeypatch.chdir(plain)
+        if any((p / ".git").exists() for p in plain.parents):
+            pytest.skip("tmp directory is inside a git repository")
+        assert cli.git_root() is None
+
+    def test_cache_is_at_repo_root(self, repo: Path) -> None:
+        sub = repo / "src"
+        sub.mkdir()
+        os.chdir(sub)
+        assert cli.cache_root() == repo / ".pyminette_cache"
+
     def test_project_config_default_location_is_repo_root(
         self, repo: Path
     ) -> None:
@@ -252,6 +308,57 @@ class TestConfigPaths:
     ) -> None:
         (tmp_path / ".pyminette.toml").write_text("")  # above the repo
         assert cli.project_config_path() == repo / ".pyminette.toml"
+
+
+# --------------------------------------------------------------------------
+# Bundled config
+# --------------------------------------------------------------------------
+
+class TestBundledConfig:
+    def test_is_a_single_pyproject_file(self) -> None:
+        # ruff only reads [tool.ruff] from a file named pyproject.toml
+        assert cli.CONFIG.name == "pyproject.toml"
+        assert cli.CONFIG.is_file()
+
+    def test_has_a_table_for_every_tool(self) -> None:
+        assert set(cli.TOOLS) <= set(cli.load_bundled_config())
+
+    def test_old_config_files_are_gone(self) -> None:
+        names = {path.name for path in cli.CONFIG.parent.iterdir()}
+        assert "pyminette.cfg" not in names
+        assert "pyminette_ruff.toml" not in names
+
+    def test_bundled_flake8_options(self) -> None:
+        args = cli.flake8_args(cli.load_bundled_config()["flake8"])
+        assert "--max-line-length=79" in args
+        assert "--max-complexity=10" in args
+        assert "--exclude=.*/,.*,__pycache__/" in args
+
+
+class TestFlake8Args:
+    def test_scalars(self) -> None:
+        assert cli.flake8_args({"max-line-length": 79}) == [
+            "--max-line-length=79"
+        ]
+
+    def test_lists_are_joined_with_commas(self) -> None:
+        assert cli.flake8_args({"extend-ignore": ["E203", "W503"]}) == [
+            "--extend-ignore=E203,W503"
+        ]
+
+    def test_true_is_a_bare_flag(self) -> None:
+        assert cli.flake8_args({"show-source": True}) == ["--show-source"]
+
+    def test_false_is_left_out(self) -> None:
+        assert cli.flake8_args({"show-source": False}) == []
+
+    def test_underscores_become_dashes(self) -> None:
+        assert cli.flake8_args({"max_complexity": 5}) == [
+            "--max-complexity=5"
+        ]
+
+    def test_empty(self) -> None:
+        assert cli.flake8_args({}) == []
 
 
 # --------------------------------------------------------------------------
@@ -334,11 +441,33 @@ class TestBuildChecks:
         for cmd in self.build().values():
             assert cmd[0] == sys.executable
 
-    def test_bundled_configs_are_used(self) -> None:
+    def test_bundled_config_is_used(self) -> None:
         checks = self.build()
-        assert str(cli.CONFIG_FLAKE8_MYPY) in checks["Flake8"]
-        assert str(cli.CONFIG_FLAKE8_MYPY) in checks["Mypy"]
-        assert str(cli.CONFIG_RUFF) in checks["Ruff"]
+        assert str(cli.CONFIG) in checks["Mypy"]
+        assert str(cli.CONFIG) in checks["Ruff"]
+        assert "--max-line-length=79" in checks["Flake8"]
+
+    def test_flake8_ignores_other_config_files(self) -> None:
+        cmd = self.build()["Flake8"]
+        assert "--isolated" in cmd
+        assert "--config" not in cmd
+
+    def test_flake8_user_args_come_after_bundled_options(self) -> None:
+        cmd = self.build(extra={"flake8": ["--max-line-length=100"]})["Flake8"]
+        assert cmd.index("--max-line-length=79") < cmd.index(
+            "--max-line-length=100"
+        )
+
+    def test_caches_go_to_the_project_cache_dir(self, repo: Path) -> None:
+        checks = self.build()
+        cache = repo / ".pyminette_cache"
+        for name, sub in (("Mypy", "mypy"), ("Ruff", "ruff"),
+                          ("Ruff - Docstrings", "ruff")):
+            cmd = checks[name]
+            assert cmd[cmd.index("--cache-dir") + 1] == str(cache / sub)
+
+    def test_flake8_has_no_cache_option(self) -> None:
+        assert "--cache-dir" not in self.build()["Flake8"]
 
 
 # --------------------------------------------------------------------------
@@ -360,6 +489,110 @@ class TestProjectPython:
 
 
 # --------------------------------------------------------------------------
+# discover_files (subprocess is faked)
+# --------------------------------------------------------------------------
+
+class TestDiscoverFiles:
+    CMD = ["py", "-m", "ruff", "check", "--color", "always", "."]
+
+    def fake_run(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        stdout: str,
+        returncode: int = 0,
+    ) -> list[list[str]]:
+        seen: list[list[str]] = []
+
+        def run(cmd: list[str], **_: Any) -> subprocess.CompletedProcess[str]:
+            seen.append(cmd)
+            return subprocess.CompletedProcess(cmd, returncode, stdout, "")
+
+        monkeypatch.setattr(subprocess, "run", run)
+        return seen
+
+    def test_adds_show_files_right_after_check(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        seen = self.fake_run(monkeypatch, "")
+        cli.discover_files(self.CMD, {})
+        assert seen == [
+            ["py", "-m", "ruff", "check", "--show-files",
+             "--color", "always", "."]
+        ]
+
+    def test_does_not_modify_the_given_command(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        self.fake_run(monkeypatch, "")
+        cmd = list(self.CMD)
+        cli.discover_files(cmd, {})
+        assert cmd == self.CMD
+
+    def test_keeps_only_python_files(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        self.fake_run(monkeypatch, "/r/a.py\n/r/b.pyi\n/r/c.ipynb\n")
+        assert cli.discover_files(self.CMD, {}) == [
+            Path("/r/a.py"), Path("/r/b.pyi"),
+        ]
+
+    def test_strips_color_codes(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        self.fake_run(monkeypatch, "\033[1m/r/a.py\033[0m\n")
+        assert cli.discover_files(self.CMD, {}) == [Path("/r/a.py")]
+
+    def test_no_files_is_an_empty_list(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        self.fake_run(monkeypatch, "")
+        assert cli.discover_files(self.CMD, {}) == []
+
+    def test_ruff_error_means_unknown(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        self.fake_run(monkeypatch, "/r/a.py\n", returncode=2)
+        assert cli.discover_files(self.CMD, {}) is None
+
+
+# --------------------------------------------------------------------------
+# files_in_output
+# --------------------------------------------------------------------------
+
+class TestFilesInOutput:
+    def test_flake8_format(self, repo: Path) -> None:
+        out = "./a.py:1:1: F401 'os' imported but unused\n"
+        assert cli.files_in_output(out) == {(repo / "a.py").resolve()}
+
+    def test_mypy_format(self, repo: Path) -> None:
+        out = "sub/b.py:2: error: Incompatible types  [assignment]\n"
+        assert cli.files_in_output(out) == {(repo / "sub/b.py").resolve()}
+
+    def test_ruff_full_format(self, repo: Path) -> None:
+        out = "I001 [*] Import block is un-sorted\n --> c.py:1:1\n  |\n"
+        assert cli.files_in_output(out) == {(repo / "c.py").resolve()}
+
+    def test_stubs(self, repo: Path) -> None:
+        assert cli.files_in_output("d.pyi:3: error: x\n") == {
+            (repo / "d.pyi").resolve()
+        }
+
+    def test_color_codes_are_ignored(self, repo: Path) -> None:
+        out = "\033[1ma.py\033[0m\033[36m:\033[0m1\033[36m:\033[0m1: E1\n"
+        assert cli.files_in_output(out) == {(repo / "a.py").resolve()}
+
+    def test_same_name_in_other_directory_is_distinct(
+        self, repo: Path
+    ) -> None:
+        out = "pkg/a.py:1:1: F401\n"
+        assert (repo / "a.py").resolve() not in cli.files_in_output(out)
+
+    def test_lines_without_location(self, repo: Path) -> None:
+        out = "Found 1 error in 1 file (checked 2 source files)\n"
+        assert cli.files_in_output(out) == set()
+
+
+# --------------------------------------------------------------------------
 # run_checks (tools are faked)
 # --------------------------------------------------------------------------
 
@@ -377,7 +610,10 @@ class TestRunChecks:
         assert fake.names == ["Ruff - Docstrings"]
 
     def test_failure_gives_exit_code_1_but_runs_everything(
-        self, repo: Path, monkeypatch: pytest.MonkeyPatch
+        self,
+        repo: Path,
+        discovered: FakeDiscover,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         recorder = FakeRunCheck(failing=("Flake8",))
         monkeypatch.setattr(cli, "run_check", recorder)
@@ -389,6 +625,60 @@ class TestRunChecks:
     ) -> None:
         cli.run_checks(["x"], False, True)
         assert "--show-source" in fake.cmd("Flake8")
+
+    def test_verbose_and_files_are_forwarded(
+        self, repo: Path, fake: FakeRunCheck, discovered: FakeDiscover
+    ) -> None:
+        cli.run_checks(["x"], False, False, True)
+        assert fake.verbose is True
+        assert fake.files == discovered.files
+
+    def test_not_verbose_by_default(
+        self, repo: Path, fake: FakeRunCheck
+    ) -> None:
+        cli.run_checks(["x"], False, False)
+        assert fake.verbose is False
+
+    def test_nothing_to_check_skips_every_tool(
+        self,
+        repo: Path,
+        fake: FakeRunCheck,
+        discovered: FakeDiscover,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        discovered.files = []
+        assert cli.run_checks(["src"], False, False) == 0
+        assert fake.calls == []
+        assert "Nothing to check" in capsys.readouterr().out
+
+    def test_nothing_to_check_in_docstring_mode(
+        self, repo: Path, fake: FakeRunCheck, discovered: FakeDiscover
+    ) -> None:
+        discovered.files = []
+        assert cli.run_checks(["src"], True, False) == 0
+        assert fake.calls == []
+
+    def test_unknown_files_still_runs_the_checks(
+        self, repo: Path, fake: FakeRunCheck, discovered: FakeDiscover
+    ) -> None:
+        discovered.files = None
+        assert cli.run_checks(["x"], False, False) == 0
+        assert fake.names == ["Flake8", "Mypy", "Ruff"]
+        assert fake.files is None
+
+    def test_discovery_uses_the_ruff_check_command(
+        self, repo: Path, fake: FakeRunCheck, discovered: FakeDiscover
+    ) -> None:
+        write_global('[ruff]\nargs = ["--extend-exclude=build"]\n')
+        cli.run_checks(["x"], False, False)
+        assert discovered.cmds == [fake.cmd("Ruff")]
+        assert "--extend-exclude=build" in discovered.cmds[0]
+
+    def test_docstring_discovery_uses_the_docstring_command(
+        self, repo: Path, fake: FakeRunCheck, discovered: FakeDiscover
+    ) -> None:
+        cli.run_checks(["x"], True, False)
+        assert discovered.cmds == [fake.cmd("Ruff - Docstrings")]
 
     def test_no_config_means_no_message(
         self,
@@ -469,11 +759,13 @@ class TestRunChecks:
         self,
         repo: Path,
         fake: FakeRunCheck,
+        discovered: FakeDiscover,
         capsys: pytest.CaptureFixture[str],
     ) -> None:
         (repo / ".pyminette.toml").write_text('[black]\nargs = []\n')
         assert cli.run_checks(["x"], False, False) == 2
         assert fake.calls == []
+        assert discovered.cmds == []
         err = capsys.readouterr().err
         assert "pyminette: error" in err
         assert ".pyminette.toml" in err
@@ -486,12 +778,15 @@ class TestRunChecks:
         assert fake.calls == []
 
     def test_mypy_force_color_only_with_color(
-        self, repo: Path, monkeypatch: pytest.MonkeyPatch
+        self,
+        repo: Path,
+        discovered: FakeDiscover,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         seen: list[dict[str, str]] = []
 
-        def spy(name: str, cmd: list[str], env: dict[str, str], style: Any
-                ) -> bool:
+        def spy(name: str, cmd: list[str], env: dict[str, str], style: Any,
+                *_: Any) -> bool:
             seen.append(env)
             return True
 
@@ -506,6 +801,17 @@ class TestRunChecks:
 # --------------------------------------------------------------------------
 
 class TestRunCheck:
+    def run(
+        self,
+        code: str,
+        files: list[Path] | None = None,
+        verbose: bool = False,
+    ) -> bool:
+        return cli.run_check(
+            "Demo", [sys.executable, "-c", code], os.environ.copy(),
+            cli.Style(False), files, verbose,
+        )
+
     def test_success(self, capsys: pytest.CaptureFixture[str]) -> None:
         ok = cli.run_check(
             "Demo", [sys.executable, "-c", "pass"], os.environ.copy(),
@@ -518,11 +824,7 @@ class TestRunCheck:
         self, capsys: pytest.CaptureFixture[str]
     ) -> None:
         code = "import sys; print('boom'); sys.exit(1)"
-        ok = cli.run_check(
-            "Demo", [sys.executable, "-c", code], os.environ.copy(),
-            cli.Style(False),
-        )
-        assert not ok
+        assert not self.run(code)
         out = capsys.readouterr().out
         assert "✗ Demo failed" in out
         assert "boom" in out
@@ -531,11 +833,90 @@ class TestRunCheck:
         self, capsys: pytest.CaptureFixture[str]
     ) -> None:
         code = "import sys; print('oops', file=sys.stderr); sys.exit(1)"
-        cli.run_check(
-            "Demo", [sys.executable, "-c", code], os.environ.copy(),
-            cli.Style(False),
-        )
+        self.run(code)
         assert "oops" in capsys.readouterr().out
+
+    def test_mypy_with_nothing_left_is_skipped(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        code = (
+            "import sys; print(\"There are no .py[i] files in directory "
+            "'.'\"); sys.exit(2)"
+        )
+        assert self.run(code)
+        out = capsys.readouterr().out
+        assert "Demo skipped (nothing to check)" in out
+        assert "failed" not in out
+
+    def test_other_exit_code_2_still_fails(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        assert not self.run("import sys; print('usage'); sys.exit(2)")
+        assert "✗ Demo failed" in capsys.readouterr().out
+
+
+class TestRunCheckVerbose:
+    FILES = [Path("a.py"), Path("sub/b.py")]
+
+    def run(self, code: str, verbose: bool = True) -> bool:
+        return cli.run_check(
+            "Demo", [sys.executable, "-c", code], os.environ.copy(),
+            cli.Style(False), self.FILES, verbose,
+        )
+
+    def test_success_lists_every_file(
+        self, repo: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        assert self.run("pass")
+        assert capsys.readouterr().out == (
+            "✓ Demo OK\n"
+            "    ✓ a.py\n"
+            "    ✓ sub/b.py\n"
+        )
+
+    def test_failure_marks_the_failing_file(
+        self, repo: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        code = "import sys; print('sub/b.py:3: error: boom'); sys.exit(1)"
+        assert not self.run(code)
+        out = capsys.readouterr().out
+        assert out == (
+            "✗ Demo failed\n"
+            "    ✓ a.py\n"
+            "    ✗ sub/b.py\n"
+            "sub/b.py:3: error: boom\n"
+        )
+
+    def test_failure_without_a_location_lists_nothing(
+        self, repo: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        code = "import sys; print('bad config'); sys.exit(1)"
+        self.run(code)
+        out = capsys.readouterr().out
+        assert "✓ a.py" not in out
+        assert "bad config" in out
+
+    def test_error_in_an_unlisted_file_lists_nothing(
+        self, repo: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        code = "import sys; print('dep.py:1: error: x'); sys.exit(1)"
+        self.run(code)
+        assert "✓ a.py" not in capsys.readouterr().out
+
+    def test_not_verbose_lists_nothing(
+        self, repo: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        self.run("pass", verbose=False)
+        assert capsys.readouterr().out == "✓ Demo OK\n"
+
+    def test_verbose_without_known_files_lists_nothing(
+        self, repo: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        cli.run_check(
+            "Demo", [sys.executable, "-c", "pass"], os.environ.copy(),
+            cli.Style(False), None, True,
+        )
+        assert capsys.readouterr().out == "✓ Demo OK\n"
 
 
 class TestColor:
@@ -549,6 +930,12 @@ class TestColor:
         style = cli.Style(True)
         assert style.green.startswith("\033[")
         assert style.reset == "\033[0m"
+
+    def test_mark(self) -> None:
+        assert cli.Style(False).mark(True) == "✓"
+        assert cli.Style(False).mark(False) == "✗"
+        assert cli.Style(True).mark(True) == "\033[32m✓\033[0m"
+        assert cli.Style(True).mark(False) == "\033[31m✗\033[0m"
 
     def test_no_color_env_disables(
         self, monkeypatch: pytest.MonkeyPatch
@@ -645,6 +1032,205 @@ class TestEditConfig:
 
 
 # --------------------------------------------------------------------------
+# Cache cleaning
+# --------------------------------------------------------------------------
+
+class TestCleanCache:
+    def make_cache(self, root: Path) -> Path:
+        cache = root / ".pyminette_cache"
+        (cache / "mypy" / "3.12").mkdir(parents=True)
+        (cache / "ruff").mkdir()
+        (cache / "mypy" / "3.12" / "x.json").write_text("{}")
+        return cache
+
+    def test_removes_the_cache(
+        self, repo: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        cache = self.make_cache(repo)
+        assert cli.clean_cache() == 0
+        assert not cache.exists()
+        assert "Removed cache" in capsys.readouterr().out
+
+    def test_removes_the_root_cache_from_a_subdirectory(
+        self, repo: Path
+    ) -> None:
+        cache = self.make_cache(repo)
+        sub = repo / "src"
+        sub.mkdir()
+        os.chdir(sub)
+        assert cli.clean_cache() == 0
+        assert not cache.exists()
+
+    def test_leaves_everything_else_alone(self, repo: Path) -> None:
+        self.make_cache(repo)
+        (repo / ".mypy_cache").mkdir()  # the user's own mypy runs
+        (repo / "a.py").write_text("")
+        cli.clean_cache()
+        assert (repo / ".mypy_cache").is_dir()
+        assert (repo / "a.py").is_file()
+
+    def test_without_cache(
+        self, repo: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        assert cli.clean_cache() == 0
+        assert "no cache" in capsys.readouterr().out
+
+    def test_error_is_reported(
+        self,
+        repo: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        self.make_cache(repo)
+
+        def fail(path: Any) -> None:
+            raise PermissionError("denied")
+
+        monkeypatch.setattr(shutil, "rmtree", fail)
+        assert cli.clean_cache() == 1
+        assert "pyminette: error: denied" in capsys.readouterr().err
+
+    def test_main_routes_dash_c(self, repo: Path) -> None:
+        cache = self.make_cache(repo)
+        assert cli.main(["-c"]) == 0
+        assert not cache.exists()
+
+    def test_clean_does_not_run_checks(
+        self, repo: Path, fake: FakeRunCheck
+    ) -> None:
+        cli.main(["--clean"])
+        assert fake.calls == []
+
+
+# --------------------------------------------------------------------------
+# .gitignore
+# --------------------------------------------------------------------------
+
+class TestGitignore:
+    def gitignore(self, repo: Path) -> Path:
+        return repo / ".gitignore"
+
+    def test_creates_gitignore(self, repo: Path) -> None:
+        assert cli.add_to_gitignore() == 0
+        assert self.gitignore(repo).read_text() == "/.pyminette_cache/\n"
+
+    def test_appends_to_existing(self, repo: Path) -> None:
+        self.gitignore(repo).write_text("*.pyc\n")
+        cli.add_to_gitignore()
+        assert self.gitignore(repo).read_text() == (
+            "*.pyc\n/.pyminette_cache/\n"
+        )
+
+    def test_adds_missing_final_newline_first(self, repo: Path) -> None:
+        self.gitignore(repo).write_text("*.pyc")
+        cli.add_to_gitignore()
+        assert self.gitignore(repo).read_text() == (
+            "*.pyc\n/.pyminette_cache/\n"
+        )
+
+    def test_is_idempotent(
+        self, repo: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        cli.add_to_gitignore()
+        capsys.readouterr()
+        assert cli.add_to_gitignore() == 0
+        assert self.gitignore(repo).read_text() == "/.pyminette_cache/\n"
+        assert "already in" in capsys.readouterr().out
+
+    @pytest.mark.parametrize(
+        "line",
+        [".pyminette_cache", ".pyminette_cache/", "/.pyminette_cache",
+         "  /.pyminette_cache/  "],
+    )
+    def test_existing_variants_count_as_present(
+        self, repo: Path, line: str
+    ) -> None:
+        self.gitignore(repo).write_text(f"{line}\n")
+        cli.add_to_gitignore()
+        assert self.gitignore(repo).read_text() == f"{line}\n"
+
+    def test_similar_names_do_not_count(self, repo: Path) -> None:
+        self.gitignore(repo).write_text(".pyminette_cache_old/\n")
+        cli.add_to_gitignore()
+        assert "/.pyminette_cache/\n" in self.gitignore(repo).read_text()
+
+    def test_keeps_crlf_line_endings(self, repo: Path) -> None:
+        self.gitignore(repo).write_bytes(b"*.pyc\r\n")
+        cli.add_to_gitignore()
+        assert self.gitignore(repo).read_bytes() == (
+            b"*.pyc\r\n/.pyminette_cache/\r\n"
+        )
+
+    def test_goes_to_repo_root_from_subdirectory(self, repo: Path) -> None:
+        sub = repo / "src"
+        sub.mkdir()
+        os.chdir(sub)
+        cli.add_to_gitignore()
+        assert self.gitignore(repo).is_file()
+        assert not (sub / ".gitignore").exists()
+
+    def test_remove_keeps_other_lines(self, repo: Path) -> None:
+        self.gitignore(repo).write_text(
+            "*.pyc\n/.pyminette_cache/\nbuild/\n"
+        )
+        assert cli.remove_from_gitignore() == 0
+        assert self.gitignore(repo).read_text() == "*.pyc\nbuild/\n"
+
+    def test_remove_handles_every_variant(self, repo: Path) -> None:
+        self.gitignore(repo).write_text(
+            "*.pyc\n.pyminette_cache\n/.pyminette_cache/\n"
+        )
+        cli.remove_from_gitignore()
+        assert self.gitignore(repo).read_text() == "*.pyc\n"
+
+    def test_remove_deletes_a_gitignore_left_empty(self, repo: Path) -> None:
+        cli.add_to_gitignore()
+        cli.remove_from_gitignore()
+        assert not self.gitignore(repo).exists()
+
+    def test_remove_keeps_crlf_line_endings(self, repo: Path) -> None:
+        self.gitignore(repo).write_bytes(
+            b"*.pyc\r\n/.pyminette_cache/\r\nbuild/\r\n"
+        )
+        cli.remove_from_gitignore()
+        assert self.gitignore(repo).read_bytes() == b"*.pyc\r\nbuild/\r\n"
+
+    def test_remove_when_absent(
+        self, repo: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        self.gitignore(repo).write_text("*.pyc\n")
+        assert cli.remove_from_gitignore() == 0
+        assert self.gitignore(repo).read_text() == "*.pyc\n"
+        assert "is not in" in capsys.readouterr().out
+
+    def test_remove_without_gitignore(self, repo: Path) -> None:
+        assert cli.remove_from_gitignore() == 0
+        assert not self.gitignore(repo).exists()
+
+    def test_outside_a_repo(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        plain = tmp_path / "plain"
+        plain.mkdir()
+        monkeypatch.chdir(plain)
+        if any((p / ".git").exists() for p in plain.parents):
+            pytest.skip("tmp directory is inside a git repository")
+        assert cli.add_to_gitignore() == 1
+        assert cli.remove_from_gitignore() == 1
+        assert not (plain / ".gitignore").exists()
+        assert "not inside a Git repository" in capsys.readouterr().err
+
+    def test_main_routes_flags(self, repo: Path) -> None:
+        assert cli.main(["-gi"]) == 0
+        assert self.gitignore(repo).is_file()
+        assert cli.main(["-ugi"]) == 0
+        assert not self.gitignore(repo).exists()
+
+
+# --------------------------------------------------------------------------
 # Pre-commit hook
 # --------------------------------------------------------------------------
 
@@ -726,7 +1312,9 @@ class TestParser:
         args = self.parse()
         assert not any(
             (args.pre_commit, args.uninstall_pre_commit, args.edit_config,
-             args.edit_local_config, args.docstring, args.pretty)
+             args.edit_local_config, args.docstring, args.pretty,
+             args.verbose, args.clean, args.gitignore,
+             args.uninstall_gitignore)
         )
         assert args.targets == []
 
@@ -735,12 +1323,17 @@ class TestParser:
         [
             ("-p", "pretty"), ("--pretty", "pretty"),
             ("-d", "docstring"), ("--docstring", "docstring"),
+            ("-v", "verbose"), ("--verbose", "verbose"),
             ("-pc", "pre_commit"), ("--pre-commit", "pre_commit"),
             ("-upc", "uninstall_pre_commit"),
             ("--uninstall-pre-commit", "uninstall_pre_commit"),
             ("-e", "edit_config"), ("--edit-config", "edit_config"),
             ("-el", "edit_local_config"),
             ("--edit-local-config", "edit_local_config"),
+            ("-c", "clean"), ("--clean", "clean"),
+            ("-gi", "gitignore"), ("--gitignore", "gitignore"),
+            ("-ugi", "uninstall_gitignore"),
+            ("--uninstall-gitignore", "uninstall_gitignore"),
         ],
     )
     def test_flags(self, flag: str, dest: str) -> None:
@@ -748,11 +1341,22 @@ class TestParser:
 
     def test_dash_pc_is_not_dash_p_dash_c(self) -> None:
         args = self.parse("-pc")
-        assert args.pre_commit and not args.pretty
+        assert args.pre_commit and not args.pretty and not args.clean
+
+    def test_dash_upc_is_not_dash_c(self) -> None:
+        args = self.parse("-upc")
+        assert args.uninstall_pre_commit and not args.clean
 
     def test_combined_short_flags(self) -> None:
         args = self.parse("-pd")
         assert args.pretty and args.docstring
+
+    def test_verbose_combines_with_other_short_flags(self) -> None:
+        args = self.parse("-vp")
+        assert args.verbose and args.pretty
+
+    def test_lowercase_v_is_not_version(self) -> None:
+        assert self.parse("-v").verbose
 
     def test_targets(self) -> None:
         assert self.parse("a.py", "src/").targets == ["a.py", "src/"]
@@ -763,7 +1367,8 @@ class TestParser:
 
     @pytest.mark.parametrize(
         "pair",
-        [("-pc", "-upc"), ("-pc", "-e"), ("-e", "-el"), ("-upc", "-el")],
+        [("-pc", "-upc"), ("-pc", "-e"), ("-e", "-el"), ("-upc", "-el"),
+         ("-c", "-pc"), ("-c", "-gi"), ("-gi", "-ugi"), ("-ugi", "-e")],
     )
     def test_actions_are_mutually_exclusive(
         self, pair: tuple[str, str]
@@ -788,9 +1393,10 @@ class TestParser:
         with pytest.raises(SystemExit):
             self.parse("-h")
         out = capsys.readouterr().out
-        for text in ("--pretty", "--docstring", "--edit-config",
-                     "--edit-local-config", ".pyminette.toml",
-                     str(cli.user_config_path())):
+        for text in ("--pretty", "--docstring", "--verbose", "--edit-config",
+                     "--edit-local-config", "--clean", "--gitignore",
+                     "--uninstall-gitignore", ".pyminette.toml",
+                     ".pyminette_cache", str(cli.user_config_path())):
             assert text in out
 
 
@@ -817,6 +1423,19 @@ class TestMain:
         cli.main(["-pd", "."])
         assert fake.names == ["Ruff - Docstrings"]
         assert "--output-format=full" in fake.cmd("Ruff - Docstrings")
+
+    def test_verbose_is_forwarded(
+        self, repo: Path, fake: FakeRunCheck
+    ) -> None:
+        cli.main(["-v"])
+        assert fake.verbose is True
+
+    def test_nothing_to_check_exits_0(
+        self, repo: Path, fake: FakeRunCheck, discovered: FakeDiscover
+    ) -> None:
+        discovered.files = []
+        assert cli.main([]) == 0
+        assert fake.calls == []
 
 
 # --------------------------------------------------------------------------
@@ -895,3 +1514,61 @@ class TestRealTools:
         capsys.readouterr()
         assert cli.main(["ok.py"]) == 1
         assert "D100" in capsys.readouterr().out
+
+    def test_caches_go_to_pyminette_cache(self, repo: Path) -> None:
+        (repo / "ok.py").write_text(CLEAN)
+        cli.main(["ok.py"])
+        assert (repo / ".pyminette_cache" / "mypy").is_dir()
+        assert (repo / ".pyminette_cache" / "ruff").is_dir()
+        assert not (repo / ".mypy_cache").exists()
+        assert not (repo / ".ruff_cache").exists()
+        assert cli.main(["-c"]) == 0
+        assert not (repo / ".pyminette_cache").exists()
+
+    def test_bundled_flake8_options_apply(
+        self, repo: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        long_line = CLEAN + f"\nX = {'1' * 80}\n"
+        (repo / "long.py").write_text(long_line)
+        assert cli.main(["long.py"]) == 1
+        assert "E501" in capsys.readouterr().out
+
+    def test_hidden_directories_are_excluded(
+        self, repo: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        (repo / "ok.py").write_text(CLEAN)
+        (repo / ".venv").mkdir()
+        (repo / ".venv" / "bad.py").write_text(DIRTY)
+        code = cli.main([])
+        assert code == 0, capsys.readouterr().out
+
+    def test_folder_without_python_files(
+        self, repo: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        (repo / "sub").mkdir()
+        (repo / "sub" / "notes.txt").write_text("hello\n")
+        assert cli.main([]) == 0
+        out = capsys.readouterr().out
+        assert "Nothing to check" in out
+        assert "Mypy" not in out
+
+    def test_folder_with_only_excluded_files(
+        self, repo: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        (repo / "build").mkdir()
+        (repo / "build" / "bad.py").write_text(DIRTY)
+        (repo / ".pyminette.toml").write_text(
+            '[ruff]\nargs = ["--extend-exclude=build"]\n'
+        )
+        assert cli.main([]) == 0
+        assert "Nothing to check" in capsys.readouterr().out
+
+    def test_verbose_lists_files(
+        self, repo: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        (repo / "ok.py").write_text(CLEAN)
+        (repo / "bad.py").write_text(DIRTY)
+        assert cli.main(["-v"]) == 1
+        out = capsys.readouterr().out
+        assert "✗ bad.py" in out
+        assert "✓ ok.py" in out

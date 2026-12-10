@@ -4,26 +4,40 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import shlex
 import shutil
 import subprocess
 import sys
 from importlib.metadata import version
 from pathlib import Path
+from typing import Any
 
 if sys.version_info >= (3, 11):
     import tomllib
 else:
     import tomli as tomllib
 
-CONFIG_DIR = Path(__file__).parent / "config"
-CONFIG_FLAKE8_MYPY = CONFIG_DIR / "pyminette.cfg"
-CONFIG_RUFF = CONFIG_DIR / "pyminette_ruff.toml"
+# one file for every tool; see the comment at its top for why it's named so
+CONFIG = Path(__file__).parent / "config" / "pyproject.toml"
+CACHE_DIR_NAME = ".pyminette_cache"
+GITIGNORE_ENTRY = f"/{CACHE_DIR_NAME}/"
+# lines that already ignore the cache, whichever way they're written
+GITIGNORE_VARIANTS = {
+    CACHE_DIR_NAME, f"{CACHE_DIR_NAME}/",
+    f"/{CACHE_DIR_NAME}", f"/{CACHE_DIR_NAME}/",
+}
 TOOLS = ("flake8", "mypy", "ruff")
 HOOK_MARKER = "# pyminette-managed-hook"
 PROJECT_CONFIG_NAME = ".pyminette.toml"
 # flake8 keeps only the last occurrence of these, so we merge them
 FLAKE8_LISTS = ("--extend-select", "--extend-ignore")
+PYTHON_SUFFIXES = (".py", ".pyi")
+# mypy exits with 2 and this message when its excludes leave nothing
+MYPY_NO_FILES = "There are no .py[i] files"
+ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
+# "path/to/file.py:12" as printed by flake8, mypy and ruff
+LOCATION_RE = re.compile(r"([^\s:]+\.pyi?):\d+")
 CONFIG_TEMPLATE = """\
 # Custom pyminette rules: extra command-line arguments for each tool.
 # Uncomment the lines you want.
@@ -48,6 +62,12 @@ class Style:
         self.bold = "\033[1m" if enabled else ""
         self.reset = "\033[0m" if enabled else ""
 
+    def mark(self, ok: bool) -> str:
+        """Green check mark or red cross."""
+        if ok:
+            return f"{self.green}✓{self.reset}"
+        return f"{self.red}✗{self.reset}"
+
 
 def color_enabled() -> bool:
     return sys.stdout.isatty() and not os.environ.get("NO_COLOR")
@@ -71,13 +91,23 @@ def user_config_path() -> Path:
     return Path(base) / "pyminette" / "custom_config.toml"
 
 
-def project_root() -> Path:
-    """Closest directory containing .git, else the current directory."""
+def git_root() -> Path | None:
+    """Closest directory containing .git, if any."""
     cwd = Path.cwd()
     for directory in (cwd, *cwd.parents):
         if (directory / ".git").exists():
             return directory
-    return cwd
+    return None
+
+
+def project_root() -> Path:
+    """Closest directory containing .git, else the current directory."""
+    return git_root() or Path.cwd()
+
+
+def cache_root() -> Path:
+    """Where mypy and ruff keep their caches for this project."""
+    return project_root() / CACHE_DIR_NAME
 
 
 def project_config_path() -> Path:
@@ -128,6 +158,32 @@ def load_user_args(path: Path) -> dict[str, list[str]]:
 
 
 # --------------------------------------------------------------------------
+# Bundled config
+# --------------------------------------------------------------------------
+
+def load_bundled_config() -> dict[str, Any]:
+    """The [tool] table of the bundled config."""
+    with CONFIG.open("rb") as file:
+        tool: dict[str, Any] = tomllib.load(file)["tool"]
+    return tool
+
+
+def flake8_args(table: dict[str, Any]) -> list[str]:
+    """Turn a [tool.flake8] table into command-line options."""
+    args: list[str] = []
+    for key, value in table.items():
+        option = "--" + key.replace("_", "-")
+        if isinstance(value, bool):
+            if value:
+                args.append(option)
+        elif isinstance(value, list):
+            args.append(f"{option}={','.join(map(str, value))}")
+        else:
+            args.append(f"{option}={value}")
+    return args
+
+
+# --------------------------------------------------------------------------
 # Checks
 # --------------------------------------------------------------------------
 
@@ -142,35 +198,72 @@ def build_checks(
     flake8_pretty = ["--show-source"] if pretty else []
     mypy_pretty = ["--pretty"] if pretty else []
     ruff_format = f"--output-format={'full' if pretty else 'concise'}"
+    cache = cache_root()
+    mypy_cache = ["--cache-dir", str(cache / "mypy")]
+    ruff_cache = ["--cache-dir", str(cache / "ruff")]
+    bundled = flake8_args(load_bundled_config().get("flake8", {}))
     return [
         (
             "Flake8",
-            [py, "-m", "flake8", "--color", mode,
-             "--config", str(CONFIG_FLAKE8_MYPY), *flake8_pretty,
-             *extra.get("flake8", []), *targets],
+            # --isolated: only our options, like --config did before
+            [py, "-m", "flake8", "--color", mode, "--isolated",
+             *bundled, *flake8_pretty, *extra.get("flake8", []), *targets],
         ),
         (
             "Mypy",
-            [py, "-m", "mypy", "--config-file", str(CONFIG_FLAKE8_MYPY),
+            [py, "-m", "mypy", "--config-file", str(CONFIG), *mypy_cache,
              "--python-executable", project_python(), *mypy_pretty,
              *extra.get("mypy", []), *targets],
         ),
         (
             "Ruff",
             [py, "-m", "ruff", "check", "--color", mode,
-             "--config", str(CONFIG_RUFF), ruff_format,
+             "--config", str(CONFIG), *ruff_cache, ruff_format,
              *extra.get("ruff", []), *targets],
         ),
         (
             "Ruff - Docstrings",
             [py, "-m", "ruff", "check", "--color", mode, "--isolated",
-             "--select", "D101,D102,D103", ruff_format, *targets],
+             *ruff_cache, "--select", "D101,D102,D103", ruff_format,
+             *targets],
         ),
     ]
 
 
+def discover_files(
+    ruff_cmd: list[str], env: dict[str, str]
+) -> list[Path] | None:
+    """Python files ruff would check (excludes applied), None if unknown."""
+    cmd = list(ruff_cmd)
+    cmd.insert(cmd.index("check") + 1, "--show-files")
+    proc = subprocess.run(cmd, capture_output=True, text=True, env=env)
+    if proc.returncode != 0:
+        return None  # bad args or the like: let the real checks report it
+    lines = ANSI_RE.sub("", proc.stdout).splitlines()
+    return [Path(line) for line in lines if line.endswith(PYTHON_SUFFIXES)]
+
+
+def files_in_output(output: str) -> set[Path]:
+    """Files mentioned in error locations of a tool's output."""
+    clean = ANSI_RE.sub("", output)
+    return {Path(match).resolve() for match in LOCATION_RE.findall(clean)}
+
+
+def print_file_results(
+    files: list[Path], failing: set[Path], style: Style
+) -> None:
+    for file in files:
+        ok = file.resolve() not in failing
+        print(f"    {style.mark(ok)} {os.path.relpath(file)}")
+
+
 def run_check(
-    name: str, cmd: list[str], env: dict[str, str], style: Style
+    name: str,
+    cmd: list[str],
+    env: dict[str, str],
+    style: Style,
+    files: list[Path] | None = None,
+    verbose: bool = False,
 ) -> bool:
     proc = subprocess.run(
         cmd,
@@ -179,18 +272,31 @@ def run_check(
         text=True,
         env=env,
     )
-    if proc.returncode == 0:
-        print(
-            f"{style.green}✓{style.reset} {style.bold}{name}{style.reset}"
-            " OK"
-        )
+    output = proc.stdout
+    if proc.returncode == 2 and MYPY_NO_FILES in output:
+        # mypy's own excludes left nothing; flake8 and ruff just pass here
+        print(f"- {style.bold}{name}{style.reset} skipped (nothing to check)")
         return True
-    print(f"{style.red}✗{style.reset} {style.bold}{name}{style.reset} failed")
-    print(proc.stdout, end="")
-    return False
+
+    passed = proc.returncode == 0
+    status = "OK" if passed else "failed"
+    print(f"{style.mark(passed)} {style.bold}{name}{style.reset} {status}")
+
+    if verbose and files:
+        resolved = {file.resolve() for file in files}
+        failing = set() if passed else files_in_output(output) & resolved
+        # a failure we can't pin on a file (config error...) gets no list
+        if passed or failing:
+            print_file_results(files, failing, style)
+
+    if not passed:
+        print(output, end="")
+    return passed
 
 
-def run_checks(targets: list[str], docstring: bool, pretty: bool) -> int:
+def run_checks(
+    targets: list[str], docstring: bool, pretty: bool, verbose: bool = False
+) -> int:
     color = color_enabled()
     style = Style(color)
 
@@ -215,11 +321,19 @@ def run_checks(targets: list[str], docstring: bool, pretty: bool) -> int:
     if "flake8" in extra:
         extra["flake8"] = merge_flake8_lists(extra["flake8"])
 
-    ok = True
     checks = build_checks(targets, color, pretty, extra)
     checks = checks[-1:] if docstring else checks[:-1]
+
+    # ruff's file discovery, with the same config and args as its check
+    ruff_cmd = next(cmd for name, cmd in checks if name.startswith("Ruff"))
+    files = discover_files(ruff_cmd, env)
+    if files == []:
+        print(f"Nothing to check: no Python files in {' '.join(targets)}")
+        return 0
+
+    ok = True
     for name, cmd in checks:
-        ok = run_check(name, cmd, env, style) and ok
+        ok = run_check(name, cmd, env, style, files, verbose) and ok
     return 0 if ok else 1
 
 
@@ -242,6 +356,88 @@ def edit_config(config: Path) -> int:
     except ValueError as error:
         print(f"pyminette: error: {config}: {error}", file=sys.stderr)
         return 1
+    return 0
+
+
+# --------------------------------------------------------------------------
+# Cache and .gitignore
+# --------------------------------------------------------------------------
+
+def clean_cache() -> int:
+    style = Style(color_enabled())
+    cache = cache_root()
+    if not cache.exists():
+        print(f"pyminette: no cache at {cache}")
+        return 0
+    try:
+        shutil.rmtree(cache)
+    except OSError as error:
+        print(f"pyminette: error: {error}", file=sys.stderr)
+        return 1
+    print(f"{style.mark(True)} Removed cache at "
+          f"{style.bold}{cache}{style.reset}")
+    return 0
+
+
+def read_keeping_newlines(path: Path) -> str:
+    """File content with its line endings untouched (CRLF stays CRLF)."""
+    with path.open(encoding="utf-8", newline="") as file:
+        return file.read()
+
+
+def write_keeping_newlines(path: Path, text: str) -> None:
+    with path.open("w", encoding="utf-8", newline="") as file:
+        file.write(text)
+
+
+def gitignore_path() -> Path | None:
+    root = git_root()
+    if root is None:
+        print("pyminette: error: not inside a Git repository", file=sys.stderr)
+        return None
+    return root / ".gitignore"
+
+
+def add_to_gitignore() -> int:
+    style = Style(color_enabled())
+    path = gitignore_path()
+    if path is None:
+        return 1
+
+    text = read_keeping_newlines(path) if path.exists() else ""
+    if any(line.strip() in GITIGNORE_VARIANTS for line in text.splitlines()):
+        print(f"pyminette: {CACHE_DIR_NAME} is already in {path}")
+        return 0
+
+    newline = "\r\n" if "\r\n" in text else "\n"
+    if text and not text.endswith(("\n", "\r")):
+        text += newline
+    write_keeping_newlines(path, text + GITIGNORE_ENTRY + newline)
+    print(f"{style.mark(True)} Added {GITIGNORE_ENTRY} to "
+          f"{style.bold}{path}{style.reset}")
+    return 0
+
+
+def remove_from_gitignore() -> int:
+    style = Style(color_enabled())
+    path = gitignore_path()
+    if path is None:
+        return 1
+
+    lines = read_keeping_newlines(path).splitlines(keepends=True) \
+        if path.exists() else []
+    kept = [line for line in lines if line.strip() not in GITIGNORE_VARIANTS]
+    if len(kept) == len(lines):
+        print(f"pyminette: {CACHE_DIR_NAME} is not in {path}")
+        return 0
+
+    text = "".join(kept)
+    if text.strip():
+        write_keeping_newlines(path, text)
+    else:
+        path.unlink()  # nothing but our entry was in it
+    print(f"{style.mark(True)} Removed {CACHE_DIR_NAME} from "
+          f"{style.bold}{path}{style.reset}")
     return 0
 
 
@@ -285,7 +481,7 @@ def install_pre_commit() -> int:
         "exec $exe\n"
     )
     hook.chmod(0o755)
-    print(f"{style.green}✓{style.reset} Installed pre-commit hook at "
+    print(f"{style.mark(True)} Installed pre-commit hook at "
           f"{style.bold}{hook}{style.reset}")
     return 0
 
@@ -307,7 +503,7 @@ def uninstall_pre_commit() -> int:
         return 1
 
     hook.unlink()
-    print(f"{style.green}✓{style.reset} Removed pre-commit hook at "
+    print(f"{style.mark(True)} Removed pre-commit hook at "
           f"{style.bold}{hook}{style.reset}")
     return 0
 
@@ -330,6 +526,7 @@ def build_parser() -> argparse.ArgumentParser:
             "  pyminette src/\n"
             "  pyminette file_a.py ex*/*.py\n"
             "  pyminette -p src/\n"
+            "  pyminette -v src/\n"
             "  pyminette -pc\n"
             "  pyminette --pre-commit\n"
             "  pyminette -upc\n"
@@ -338,6 +535,11 @@ def build_parser() -> argparse.ArgumentParser:
             "  pyminette --docstring .\n"
             "  pyminette -e\n"
             "  pyminette -el\n"
+            "  pyminette -c\n"
+            "  pyminette -gi\n"
+            "  pyminette -ugi\n"
+            "\n"
+            f"cache: <project root>/{CACHE_DIR_NAME}/  (-c removes it)\n"
             "\n"
             "custom rules:\n"
             f"  global:  {user_config_path()}  (-e)\n"
@@ -356,6 +558,18 @@ def build_parser() -> argparse.ArgumentParser:
         help="remove the pre-commit hook from this Git repo"
     )
     group.add_argument(
+        "-c", "--clean", action="store_true",
+        help=f"remove this project's {CACHE_DIR_NAME} directory"
+    )
+    group.add_argument(
+        "-gi", "--gitignore", action="store_true",
+        help=f"add {CACHE_DIR_NAME} to this Git repo's .gitignore"
+    )
+    group.add_argument(
+        "-ugi", "--uninstall-gitignore", action="store_true",
+        help=f"remove {CACHE_DIR_NAME} from this Git repo's .gitignore"
+    )
+    group.add_argument(
         "-e", "--edit-config", action="store_true",
         help="edit your global custom rules"
     )
@@ -370,6 +584,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "-p", "--pretty", action="store_true",
         help="show the offending source code with each error"
+    )
+    parser.add_argument(
+        "-v", "--verbose", action="store_true",
+        help="list every checked file with its result for each check"
     )
     parser.add_argument(
         "-V", "--version", action="version",
@@ -389,9 +607,17 @@ def main(argv: list[str] | None = None) -> int:
         return install_pre_commit()
     if args.uninstall_pre_commit:
         return uninstall_pre_commit()
+    if args.clean:
+        return clean_cache()
+    if args.gitignore:
+        return add_to_gitignore()
+    if args.uninstall_gitignore:
+        return remove_from_gitignore()
     if args.edit_config:
         return edit_config(user_config_path())
     if args.edit_local_config:
         return edit_config(project_config_path())
 
-    return run_checks(args.targets or ["."], args.docstring, args.pretty)
+    return run_checks(
+        args.targets or ["."], args.docstring, args.pretty, args.verbose
+    )

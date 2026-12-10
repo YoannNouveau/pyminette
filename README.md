@@ -7,10 +7,9 @@
 [![Mypy](https://img.shields.io/badge/typing-Mypy-blue)](https://mypy.readthedocs.io/)
 [![Ruff](https://img.shields.io/badge/linting-Ruff-blue)](https://docs.astral.sh/ruff/)
   <br/>
-[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+[![42 BKK](https://img.shields.io/badge/42-BKK-36BBBC)](https://www.42bangkok.com/)
 ![Demonic Tech](https://img.shields.io/badge/Demonic%20Sect-Forbidden%20Tech-crimson)
-![42 BKK](https://img.shields.io/badge/42-BKK-36BBBC)
-
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
   <p>
     <strong>
@@ -45,21 +44,23 @@ It provides a consistent way to check code style, type annotations and class mem
 
 - [Requirements](#requirements)
 - [Installation](#installation)
-  - [With pipx (recommended)](#with-pipx-recommended)
-  - [From source](#from-source)
+    - [With pipx (recommended)](#with-pipx-recommended)
+    - [From source](#from-source)
 - [Usage](#usage)
-  - [Pretty output](#pretty-output)
-  - [Docstring checks](#docstring-checks)
-  - [Custom configuration](#custom-configuration)
-  - [Pre-commit hook](#pre-commit-hook)
+    - [Pretty output](#pretty-output)
+    - [Verbose output](#verbose-output)
+    - [Docstring checks](#docstring-checks)
+    - [Custom configuration](#custom-configuration)
+    - [Cache](#cache)
+    - [Pre-commit hook](#pre-commit-hook)
 - [Configuration](#configuration)
-  - [Global configuration](#global-configuration)
-  - [Local configuration](#local-configuration)
-  - [Mypy virtual environment](#mypy-virtual-environment)
+    - [Global configuration](#global-configuration)
+    - [Local configuration](#local-configuration)
+    - [Mypy virtual environment](#mypy-virtual-environment)
 - [Rules](#rules)
-  - [Flake8](#flake8)
-  - [Mypy](#mypy)
-  - [Ruff](#ruff)
+    - [Flake8](#flake8)
+    - [Mypy](#mypy)
+    - [Ruff](#ruff)
 - [Uninstall](#uninstall)
 - [Contributing](#contributing)
 - [License](#license)
@@ -82,19 +83,19 @@ python3 -m pip install --user pipx
 python3 -m pipx ensurepath
 ```
 
+Once pipx is installed:
+
+```sh
+pipx install pyminette
+```
+
 On Debian/Ubuntu systems where you have permission to install system packages:
 
 ```sh
 sudo apt update
 sudo apt install pipx
 pipx ensurepath
-```
 
-If your distribution reports an `externally-managed-environment` error, use its package manager or an available cluster-provided installation of pipx instead.
-
-Once pipx is installed:
-
-```sh
 pipx install pyminette
 ```
 
@@ -128,7 +129,13 @@ pyminette src/                 # Check a directory
 pyminette file_a.py ex*/*.py   # Check specific files
 ```
 
-The command exits with a non-zero status if any check fails.
+pyminette runs Flake8, Mypy and Ruff with its bundled rules. If there are no Python files to check (after exclusions such as hidden directories and `__pycache__`), it says so and exits successfully without running any tool.
+
+**Exit codes:**
+
+- `0`: every check passed, or there was nothing to check.
+- `1`: at least one check failed.
+- `2`: a custom configuration file is invalid.
 
 Colors are automatically enabled when output is sent to a terminal and disabled when output is piped or when the `NO_COLOR` environment variable is set.
 
@@ -147,9 +154,28 @@ Pretty mode enables:
 
 - **Flake8:** Displays the relevant source code with `--show-source`.
 - **Mypy:** Uses `--pretty` for formatted diagnostics.
-- **Ruff:** Uses its default diagnostic formatting.
+- **Ruff:** Uses its `full` output format, showing the source around each error.
 
-Without this option, the tools use their concise output modes.
+### Verbose output
+
+Use `-v` or `--verbose` to list every checked file under each check, with its result:
+
+```sh
+pyminette -v
+pyminette --verbose src/
+```
+
+```
+✓ Flake8 OK
+    ✓ main.py
+    ✓ utils/helpers.py
+✗ Mypy failed
+    ✓ main.py
+    ✗ utils/helpers.py
+utils/helpers.py:12: error: Missing return statement  [return]
+```
+
+Options can be combined, for example `pyminette -vp`.
 
 ### Docstring checks
 
@@ -161,9 +187,9 @@ pyminette -d .
 pyminette --docstring src/
 ```
 
-This checks that public classes, methods and functions have docstrings.
+This checks that public classes, methods and functions have docstrings, using Ruff's `D101`, `D102` and `D103` rules.
 
-The checks use Ruff's `D101`, `D102` and `D103` rules.
+In this mode, only the docstring check runs, and custom configuration is ignored.
 
 ### Custom configuration
 
@@ -171,8 +197,10 @@ pyminette supports additional rules for each tool through custom configuration f
 
 There are two configuration scopes:
 
-- **Global:** Personal rules applied across projects.
-- **Local:** Project-specific rules stored in the project's root directory.
+- **Global:** Personal rules applied across projects, stored in `~/.config/pyminette/custom_config.toml` (or under `$XDG_CONFIG_HOME` if set).
+- **Local:** Project-specific rules stored in a `.pyminette.toml` file. pyminette uses the nearest one between the current directory and the repository root, and creates new ones at the repository root.
+
+Both apply; when they conflict, the local configuration takes precedence.
 
 Use the following options to edit them:
 
@@ -181,9 +209,9 @@ pyminette -e       # Edit global configuration
 pyminette -el      # Edit local configuration
 ```
 
-Both commands open the configuration using the editor specified by `$EDITOR`, falling back to `nano` or `vi`.
+Both commands open the configuration in the editor specified by `$VISUAL` or `$EDITOR`, falling back to `nano` or `vi`. The file is validated when the editor closes.
 
-When a configuration file is empty or does not exist, pyminette populates it with a template:
+When a configuration file does not exist yet, pyminette creates it from a template:
 
 ```toml
 # Custom pyminette rules: extra command-line arguments for each tool.
@@ -208,7 +236,37 @@ For example, to enable additional Ruff rules:
 args = ["--extend-select=B"]
 ```
 
-Custom arguments extend the default pyminette configuration rather than requiring users to maintain separate configurations for each tool.
+Custom arguments extend the bundled pyminette rules rather than replacing them, so you don't have to maintain a separate configuration for each tool. Repeated Flake8 `--extend-select` and `--extend-ignore` options from both scopes are merged.
+
+### Cache
+
+Mypy and Ruff keep their caches in a single `.pyminette_cache/` directory at the project root (the Git repository root, or the current directory outside a repository), instead of creating `.mypy_cache/` and `.ruff_cache/`.
+
+Remove the cache:
+
+```sh
+pyminette -c
+# or
+pyminette --clean
+```
+
+Add the cache directory to the repository's `.gitignore`:
+
+```sh
+pyminette -gi
+# or
+pyminette --gitignore
+```
+
+Remove it from `.gitignore`:
+
+```sh
+pyminette -ugi
+# or
+pyminette --uninstall-gitignore
+```
+
+`-gi` is idempotent: it does nothing if the entry is already present, in any common form. `-ugi` leaves other lines untouched and deletes the `.gitignore` if the cache entry was the only thing in it.
 
 ### Pre-commit hook
 
@@ -230,13 +288,12 @@ pyminette -upc
 pyminette --uninstall-pre-commit
 ```
 
-The hook blocks commits when checks fail.
+The hook blocks commits when checks fail. If pyminette can no longer be found (for example after a virtual environment was rebuilt), the hook lets the commit through instead of blocking it.
 
 Safety measures:
 
 - `-pc` refuses to overwrite an existing pre-commit hook that wasn't created by pyminette.
 - `-upc` only removes the hook if it was created by pyminette.
-
 ## Configuration
 
 pyminette ships with its default configuration files alongside the package.
